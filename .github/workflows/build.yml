@@ -1,1 +1,87 @@
+name: Build APK Drift GT3
 
+# Taruh di repo (root): file ini di .github/workflows/build.yml,
+# drift_gt3_src.zip (kode game) dan zip model mobil (2025-bmw-m4-gt3-evo-g82.zip).
+# Semua zip dibaca langsung oleh workflow, TIDAK perlu diekstrak manual.
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cari zip kode game dan zip model mobil
+        run: |
+          SRC=""; MODEL=""
+          shopt -s nullglob
+          for z in *.zip; do
+            list=$(unzip -Z1 "$z" 2>/dev/null || true)
+            if echo "$list" | grep -qiE '(^|/)Cargo\.toml$'; then SRC="$z"; fi
+            if echo "$list" | grep -qiE '\.glb$'; then MODEL="$z"; fi
+          done
+          echo "Zip kode  : ${SRC:-<tidak ada>}"
+          echo "Zip model : ${MODEL:-<tidak ada>}"
+          if [ -z "$MODEL" ]; then echo "::error::Zip model mobil (berisi .glb) tidak ditemukan di root repo"; exit 1; fi
+          if [ -n "$SRC" ]; then
+            mkdir -p game && unzip -q -o "$SRC" -d game
+            CARGO=$(find game -maxdepth 2 -name Cargo.toml | head -1)
+            ROOT=$(dirname "$CARGO")
+          elif [ -f Cargo.toml ]; then
+            ROOT=.
+          else
+            echo "::error::Kode game tidak ditemukan (drift_gt3_src.zip atau Cargo.toml di root)"; exit 1
+          fi
+          ROOT=$(realpath "$ROOT")
+          echo "ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "MODEL=$(realpath "$MODEL")" >> "$GITHUB_ENV"
+
+      - name: Konversi model dari zip (tanpa ekstrak) ke aset game
+        run: |
+          pip install numpy pillow
+          python3 "$ROOT/tools/pack_car.py" "$MODEL" "$ROOT/assets"
+          ls -la "$ROOT/assets" | head -30
+
+      - name: Build APK (cargo-quad-apk di Docker)
+        run: |
+          docker pull notfl3/cargo-apk
+          docker run --rm -v "$ROOT":/root/src -w /root/src notfl3/cargo-apk bash -c '
+            if cargo quad-apk build --release; then exit 0; fi
+            echo "== Build pertama gagal, update Rust lalu ulangi =="
+            command -v rustup >/dev/null || (curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal)
+            . "$HOME/.cargo/env" 2>/dev/null || true
+            rustup update stable && rustup default stable
+            rustup target add armv7-linux-androideabi aarch64-linux-android
+            cargo quad-apk build --release
+          '
+
+      - name: Kumpulkan APK
+        run: |
+          APK=$(find "$ROOT/target" -name '*.apk' | head -1)
+          echo "APK: $APK"
+          test -n "$APK"
+          cp "$APK" Drift-GT3.apk
+          ls -la Drift-GT3.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Drift-GT3-apk
+          path: Drift-GT3.apk
+
+      - name: Rilis (APK bisa diunduh dari tab Releases)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: Drift GT3 build ${{ github.run_number }}
+          files: Drift-GT3.apk
