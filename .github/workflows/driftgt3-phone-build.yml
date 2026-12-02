@@ -35,9 +35,23 @@ jobs:
           unzip -q "${archives[0]}" -d extracted
           echo "=== Isi extracted/ ==="
           ls -R extracted | head -n 100
-          PROJECT_DIR=$(find extracted -maxdepth 3 -name "build.gradle*" | head -n 1 | xargs -r dirname | xargs -r dirname)
-          if [ -z "$PROJECT_DIR" ]; then
-            PROJECT_DIR=$(find extracted -mindepth 1 -maxdepth 1 -type d | head -n 1)
+
+          # FIX PROJECT_DIR: selalu pake path absolut, jangan pake dirname 2x yang relatif
+          BUILD_FILE=$(find "$GITHUB_WORKSPACE/extracted" -maxdepth 4 \( -name "build.gradle" -o -name "build.gradle.kts" \) | grep -E "/app/build.gradle" | head -n 1 || true)
+          if [ -z "$BUILD_FILE" ]; then
+            BUILD_FILE=$(find "$GITHUB_WORKSPACE/extracted" -maxdepth 4 \( -name "build.gradle" -o -name "build.gradle.kts" \) | head -n 1 || true)
+          fi
+          echo "BUILD_FILE ketemu: $BUILD_FILE"
+          if [ -n "$BUILD_FILE" ]; then
+            # Kalau BUILD_FILE = .../extracted/XXX/app/build.gradle -> PROJECT_DIR = .../extracted/XXX
+            # Kalau BUILD_FILE = .../extracted/XXX/build.gradle -> PROJECT_DIR = .../extracted/XXX
+            if [[ "$BUILD_FILE" == *"/app/build.gradle"* ]]; then
+              PROJECT_DIR=$(dirname $(dirname "$BUILD_FILE"))
+            else
+              PROJECT_DIR=$(dirname "$BUILD_FILE")
+            fi
+          else
+            PROJECT_DIR=$(find "$GITHUB_WORKSPACE/extracted" -mindepth 1 -maxdepth 1 -type d | head -n 1)
           fi
           if [ -z "$PROJECT_DIR" ]; then
             PROJECT_DIR="$GITHUB_WORKSPACE/extracted"
@@ -52,12 +66,21 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK platform and build tools
+      - name: Set up Android SDK (manual, anti-macet lisensi)
+        shell: bash
         run: |
-          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' 'platforms;android-26'
+          set -euo pipefail
+          export ANDROID_HOME=/usr/local/lib/android/sdk
+          export ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          # Auto jawab y ke semua lisensi, biar nggak macet di Accept? (y/N)
+          yes | sdkmanager --licenses || true
+          yes | sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' 'platforms;android-26' || true
+          echo "=== Platforms yang ke-install ==="
+          ls "$ANDROID_HOME/platforms/" || true
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
@@ -72,14 +95,13 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install --disable-pip-version-check numpy pillow
 
-      # ===== INI STEP BARU-NYA KAK, YANG BIKIN MITA + BMW IKUT =====
       - name: Extract Mita + BMW assets
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
           echo "=== File ZIP di root repo ==="
-          ls -lh $GITHUB_WORKSPACE/*.zip
+          ls -lh "$GITHUB_WORKSPACE"/*.zip || true
           mkdir -p app/src/main/assets
           mkdir -p raw_assets
 
@@ -89,7 +111,13 @@ jobs:
             rm -rf /tmp/mita
             unzip -o -q "$GITHUB_WORKSPACE/mita.zip" -d /tmp/mita
             mkdir -p raw_assets/mita
-            cp -r /tmp/mita/* raw_assets/mita/ || true
+            # Kalau isi ZIP-nya cuma 1 folder, ambil isi dalamnya, jangan foldernya
+            COUNT=$(find /tmp/mita -mindepth 1 -maxdepth 1 | wc -l)
+            if [ "$COUNT" -eq 1 ] && [ -d "$(find /tmp/mita -mindepth 1 -maxdepth 1 | head -n 1)" ]; then
+              cp -r "$(find /tmp/mita -mindepth 1 -maxdepth 1 | head -n 1)"/* raw_assets/mita/ || true
+            else
+              cp -r /tmp/mita/* raw_assets/mita/ || true
+            fi
             echo "Mita berhasil masuk ke raw_assets/mita"
             ls -lh raw_assets/mita | head -n 30
           else
@@ -97,12 +125,19 @@ jobs:
           fi
 
           # 2. BMW M4 GT3 EVO - dari 2025-bmw-m4-gt3-evo-g82.zip
-          if ls $GITHUB_WORKSPACE/*bmw*.zip $GITHUB_WORKSPACE/*BMW*.zip 1>/dev/null 2>&1; then
-            echo "Ketemu BMW zip, lagi di-extract..."
+          shopt -s nullglob nocaseglob
+          BMW_ZIPS=($GITHUB_WORKSPACE/*bmw*.zip)
+          if (( ${#BMW_ZIPS[@]} > 0 )); then
+            echo "Ketemu BMW zip: ${BMW_ZIPS[0]}, lagi di-extract..."
             rm -rf /tmp/bmw
-            unzip -o -q $GITHUB_WORKSPACE/*bmw*.zip $GITHUB_WORKSPACE/*BMW*.zip -d /tmp/bmw 2>/dev/null || unzip -o -q $GITHUB_WORKSPACE/2025-bmw-m4-gt3-evo-g82.zip -d /tmp/bmw
+            unzip -o -q "${BMW_ZIPS[0]}" -d /tmp/bmw
             mkdir -p raw_assets/car
-            cp -r /tmp/bmw/* raw_assets/car/ || true
+            COUNT=$(find /tmp/bmw -mindepth 1 -maxdepth 1 | wc -l)
+            if [ "$COUNT" -eq 1 ] && [ -d "$(find /tmp/bmw -mindepth 1 -maxdepth 1 | head -n 1)" ]; then
+              cp -r "$(find /tmp/bmw -mindepth 1 -maxdepth 1 | head -n 1)"/* raw_assets/car/ || true
+            else
+              cp -r /tmp/bmw/* raw_assets/car/ || true
+            fi
             echo "BMW berhasil masuk ke raw_assets/car"
             ls -lh raw_assets/car | head -n 30
           else
@@ -117,18 +152,33 @@ jobs:
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
-          # Kalau tools pack-nya ada, jalanin biar PMX jadi asset game
+          # Coba pack, tapi jangan gagalkan build kalau script pack-nya butuh argumen lain
+          # Log-nya tetep ditampilin biar ketauan kenapa gagal
           if [ -f tools/pack_car.py ] && [ -d raw_assets/car ]; then
             echo "Packing BMW..."
-            python tools/pack_car.py --help || python tools/pack_car.py || true
+            python tools/pack_car.py || echo "pack_car.py exit non-zero, lanjut build, cek log di atas"
           fi
           if [ -f tools/pack_player.py ] && [ -d raw_assets/mita ]; then
             echo "Packing Mita..."
-            python tools/pack_player.py --help || python tools/pack_player.py || true
+            python tools/pack_player.py || echo "pack_player.py exit non-zero, lanjut build, cek log di atas"
+          fi
+          # Fallback: kalau tools pack nggak hasilin assets, copy mentah aja biar tetep ikut di APK
+          if [ ! -d app/src/main/assets/car ] || [ -z "$(ls -A app/src/main/assets/car 2>/dev/null || true)" ]; then
+            if [ -d raw_assets/car ]; then
+              mkdir -p app/src/main/assets/car
+              cp -r raw_assets/car/* app/src/main/assets/car/ || true
+              echo "Fallback: copy mentah BMW ke app/src/main/assets/car"
+            fi
+          fi
+          if [ ! -d app/src/main/assets/mita ] || [ -z "$(ls -A app/src/main/assets/mita 2>/dev/null || true)" ]; then
+            if [ -d raw_assets/mita ]; then
+              mkdir -p app/src/main/assets/mita
+              cp -r raw_assets/mita/* app/src/main/assets/mita/ || true
+              echo "Fallback: copy mentah Mita ke app/src/main/assets/mita"
+            fi
           fi
           echo "=== Isi assets setelah di-pack ==="
           ls -R app/src/main/assets | head -n 100
-          ls -R raw_assets | head -n 100
 
       - name: Patch for Android 8+ (minSdk 26)
         shell: bash
@@ -136,7 +186,7 @@ jobs:
           set -euo pipefail
           cd "$PROJECT_DIR"
           echo "=== build.gradle sebelum di-patch ==="
-          cat app/build.gradle || cat app/build.gradle.kts || true
+          cat app/build.gradle 2>/dev/null || cat app/build.gradle.kts 2>/dev/null || true
           if [ -f app/build.gradle ]; then
             sed -i 's/minSdk *[0-9]*/minSdk 26/g' app/build.gradle
             sed -i 's/minSdkVersion *[0-9]*/minSdkVersion 26/g' app/build.gradle
@@ -150,7 +200,7 @@ jobs:
             sed -i 's/compileSdk *= *[0-9]*/compileSdk = 35/g' app/build.gradle.kts
           fi
           echo "=== build.gradle sesudah di-patch ==="
-          cat app/build.gradle || cat app/build.gradle.kts || true
+          cat app/build.gradle 2>/dev/null || cat app/build.gradle.kts 2>/dev/null || true
 
       - name: Compile and run JVM smoke tests
         shell: bash
@@ -178,8 +228,14 @@ jobs:
       - name: Build debug APK
         shell: bash
         run: |
+          set -euo pipefail
           cd "$PROJECT_DIR"
-          gradle --no-daemon --stacktrace assembleDebug
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew --no-daemon --stacktrace assembleDebug
+          else
+            gradle --no-daemon --stacktrace assembleDebug
+          fi
           test -s app/build/outputs/apk/debug/app-debug.apk
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
