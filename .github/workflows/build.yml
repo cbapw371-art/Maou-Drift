@@ -1,73 +1,36 @@
-name: Build APK
-
+name: Build APK Drift GT3
 on:
   push:
   workflow_dispatch:
-
-permissions:
-  contents: write
-
 jobs:
-  build:
+  apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Cari zip kode game dan zip model mobil
+        with: { python-version: "3.12" }
+      - run: pip install numpy pillow
+      - name: Siapkan sumber + aset langsung dari zip
         run: |
-          SRC=""; MODEL=""
-          shopt -s nullglob
+          set -eu
+          rm -rf build && mkdir build
+          unzip -q drift_gt3_src.zip -d build
+          mkdir -p build/assets && echo "aset digenerate oleh workflow" > build/assets/readme.txt
+          CAR=""; PLAYER=""
           for z in *.zip; do
-            list=$(unzip -Z1 "$z" 2>/dev/null || true)
-            if echo "$list" | grep -qiE '(^|/)Cargo\.toml$'; then SRC="$z"; fi
-            if echo "$list" | grep -qiE '\.glb$'; then MODEL="$z"; fi
+            [ "$z" = "drift_gt3_src.zip" ] && continue
+            L=$(unzip -Z1 "$z" 2>/dev/null || true)
+            if echo "$L" | grep -qi '\.pmx$'; then PLAYER="$z"
+            elif echo "$L" | grep -qi '\.glb$'; then CAR="$z"; fi
           done
-          echo "Zip kode  : ${SRC:-<tidak ada>}"
-          echo "Zip model : ${MODEL:-<tidak ada>}"
-          if [ -z "$MODEL" ]; then echo "::error::Zip model mobil (berisi .glb) tidak ditemukan di root repo"; exit 1; fi
-          if [ -n "$SRC" ]; then
-            mkdir -p game && unzip -q -o "$SRC" -d game
-            CARGO=$(find game -maxdepth 2 -name Cargo.toml | head -1)
-            ROOT=$(dirname "$CARGO")
-          elif [ -f Cargo.toml ]; then
-            ROOT=.
-          else
-            echo "::error::Kode game tidak ditemukan (drift_gt3_src.zip atau Cargo.toml di root)"; exit 1
-          fi
-          ROOT=$(realpath "$ROOT")
-          echo "ROOT=$ROOT" >> "$GITHUB_ENV"
-          echo "MODEL=$(realpath "$MODEL")" >> "$GITHUB_ENV"
-
-      - name: Konversi model dari zip (tanpa ekstrak) ke aset game
-        run: |
-          pip install numpy pillow
-          python3 "$ROOT/tools/pack_car.py" "$MODEL" "$ROOT/assets"
-          ls -la "$ROOT/assets" | head -30
-
-      - name: Build APK (cargo-quad-apk di Docker)
-        run: |
-          docker pull notfl3/cargo-apk
-          docker run --rm -v "$ROOT":/root/src -w /root/src notfl3/cargo-apk bash /root/src/tools/build_apk.sh
-
-      - name: Kumpulkan APK
-        run: |
-          mkdir -p dist
-          APK=$(find "$ROOT/target" -name '*.apk' | head -1)
-          if [ -z "$APK" ]; then echo "::error::File APK tidak ditemukan setelah build"; exit 1; fi
-          cp "$APK" dist/DriftGT3.apk
-          ls -la dist
-
+          echo "Zip mobil (.glb): ${CAR:-TIDAK ADA}"
+          echo "Zip MMD  (.pmx): ${PLAYER:-TIDAK ADA}"
+          if [ -n "$CAR" ]; then python3 build/tools/pack_car.py "$CAR" build/assets; else echo "::warning::zip mobil .glb tidak ditemukan -> mobil cadangan (kotak)"; fi
+          if [ -n "$PLAYER" ]; then python3 build/tools/pack_player.py "$PLAYER" build/assets; else echo "::warning::zip MMD .pmx tidak ditemukan -> pemain cadangan (boneka)"; fi
+          ls -la build/assets
+      - name: Build APK (Rust, native)
+        run: docker run --rm -v "$PWD/build":/root/src -e SRC_DIR=/root/src notfl3/cargo-apk bash /root/src/tools/build_apk.sh
       - uses: actions/upload-artifact@v4
         with:
           name: DriftGT3-apk
-          path: dist/DriftGT3.apk
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: build-${{ github.run_number }}
-          name: Drift GT3 build ${{ github.run_number }}
-          files: dist/DriftGT3.apk
+          path: build/target/android-artifacts/release/apk/*.apk
