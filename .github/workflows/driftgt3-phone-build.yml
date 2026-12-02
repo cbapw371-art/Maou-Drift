@@ -1,1 +1,95 @@
+name: Drift GT3 Android Build (phone upload)
 
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '*.zip'
+      - '*.ZIP'
+      - '.github/workflows/driftgt3-phone-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout uploaded project archive
+        uses: actions/checkout@v4
+
+      - name: Extract project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob nocaseglob
+          archives=(./*.zip)
+          if (( ${#archives[@]} == 0 )); then
+            echo "::error::Upload the DriftGT3_Java_V3_9_port_candidate.zip file to the repository root."
+            exit 1
+          fi
+          unzip -q "${archives[0]}" -d extracted
+          test -d extracted/DriftGT3_Java
+          echo "PROJECT_DIR=$GITHUB_WORKSPACE/extracted/DriftGT3_Java" >> "$GITHUB_ENV"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform and build tools
+        run: sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Set up Python and asset dependencies
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: python -m pip install --disable-pip-version-check numpy pillow
+
+      - name: Compile and run JVM smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          mkdir -p /tmp/drift-test
+          javac -Xlint:all -d /tmp/drift-test \\
+            app/src/main/java/com/maou/driftgt3/CarPhysics.java \\
+            app/src/main/java/com/maou/driftgt3/WorldGeometry.java \\
+            app/src/main/java/com/maou/driftgt3/PmxModel.java \\
+            app/src/main/java/com/maou/driftgt3/PmxAnimator.java \\
+            app/src/main/java/com/maou/driftgt3/VmdMotion.java \\
+            app/src/main/java/com/maou/driftgt3/DriftScore.java \\
+            app/src/main/java/com/maou/driftgt3/FootController.java \\
+            tests/CarPhysicsSmokeTest.java tests/PortSmokeTest.java \\
+            tests/DriftScoreSmokeTest.java tests/FootControllerSmokeTest.java \\
+            tests/VmdSmokeTest.java tests/PmxMorphSmokeTest.java
+          for test in CarPhysicsSmokeTest PortSmokeTest DriftScoreSmokeTest FootControllerSmokeTest VmdSmokeTest PmxMorphSmokeTest; do
+            java -cp /tmp/drift-test "com.maou.driftgt3.$test"
+          done
+          python -m py_compile tools/pack_car.py tools/pack_player.py tools/asset_pack_smoke.py
+          python tools/asset_pack_smoke.py
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+          gradle --no-daemon --stacktrace assembleDebug
+          test -s app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DriftGT3-debug-APK
+          path: extracted/DriftGT3_Java/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
