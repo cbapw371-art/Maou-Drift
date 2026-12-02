@@ -56,7 +56,22 @@ jobs:
           python3 "$ROOT/tools/pack_car.py" "$MODEL" "$ROOT/app/src/main/assets"
           ls -la "$ROOT/app/src/main/assets" | head -30
 
-      - uses: android-actions/setup-android@v3
+      # Android SDK sudah terpasang di ubuntu-latest. Action "setup-android" gagal ("Failed to find package 'tools'"),
+      # jadi dibuang: cukup arahkan ANDROID_HOME, terima lisensi, dan pasang platform + build-tools yang dipakai.
+      - name: Siapkan Android SDK
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK: $SDK"
+          SDKM=$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
+          echo "sdkmanager: ${SDKM:-<tidak ada>}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK" > "$ROOT/local.properties"
+          if [ -n "$SDKM" ]; then
+            yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+            "$SDKM" "platforms;android-34" "build-tools;34.0.0" || true
+          fi
+          ls "$SDK/platforms" "$SDK/build-tools" 2>/dev/null || true
 
       - uses: gradle/actions/setup-gradle@v4
         with:
